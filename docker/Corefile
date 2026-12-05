@@ -1,0 +1,31 @@
+.:53 {
+    errors
+    health :8080
+    ready :8181
+
+    coolify https://coolify.example.com {
+        token_env COOLIFY_API_TOKEN
+
+        # Enable this when Coolify runs on the Docker host and its public
+        # hostname would otherwise resolve back through this CoreDNS server.
+        # The compose file maps host.docker.internal to the Docker host gateway.
+        # connect_host host.docker.internal
+
+        servers auto
+        persist /data/coolify.json
+        refresh 1m
+        timeout 10s
+        ttl 60
+
+        # Optional: publish the Coolify dashboard hostname at a fixed target.
+        # publish edge.example.net
+
+        # Optional: configure servers explicitly instead of, or alongside,
+        # auto-discovery. Repeat for each server UUID.
+        # server YOUR_SERVER_UUID
+        # server YOUR_OTHER_SERVER_UUID 192.0.2.20
+    }
+
+    # Unknown names are resolved by these upstream DNS resolvers.
+    forward . 1.1.1.1 9.9.9.9
+}

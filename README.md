@@ -2,6 +2,8 @@
 
 A standalone CoreDNS plugin that discovers DNS records from one Coolify instance and any number of its servers. Each server can use its API-provided addresses or override every target with an IPv4 address, IPv6 address, or hostname.
 
+For Linux hosts using split DNS, see the [systemd-resolved integration guide](docs/systemd-resolved-split-dns.md).
+
 ## Installation
 
 Compile the plugin into your CoreDNS build using the steps below.
@@ -16,7 +18,7 @@ coolify:github.com/rodrigoaddor/coredns-coolify
 
 Run in the CoreDNS checkout:
 
-```sh
+```bash
 go get github.com/rodrigoaddor/coredns-coolify@latest
 go generate coredns.go
 go mod tidy
@@ -25,14 +27,14 @@ go build -o coredns .
 
 Run the resulting CoreDNS binary with your Corefile and Coolify token:
 
-```sh
+```bash
 export COOLIFY_API_TOKEN='your-api-token'
 ./coredns -conf Corefile
 ```
 
 See [Corefile.example](Corefile.example) for a complete example listening on TCP and UDP port 1053. Test a domain returned by Coolify with:
 
-```sh
+```bash
 dig @127.0.0.1 -p 1053 app.example.com A
 ```
 
@@ -68,7 +70,7 @@ dig @127.0.0.1 -p 1053 app.example.com A
 - `server UUID [TARGET]`: discover domains for this server. Without a target, each API row supplies its own address. A target overrides all rows for that server. Repeat for multiple servers.
 - `servers auto`: discover all servers using `GET /api/v1/servers` each refresh. Explicit `server` directives override individual server targets and are queried even if absent from the discovered list.
 - `log_discovery`: enable INFO logs for newly auto-discovered server UUIDs and newly published A, AAAA, or CNAME records. Disabled by default; takes no arguments.
-- `persist PATH`: optionally save records and the auto-discovered server list to this JSON file and restore them during configuration, before DNS starts. Disabled by default. See persistence below.
+- `persist PATH`: optionally save records and the auto-discovered server list to this JSON file and restore them during configuration, before DNS starts. Disabled by default. See [Persistence across restarts](#persistence-across-restarts).
 - `refresh DURATION`: polling interval, default `1m`; must be positive.
 - `timeout DURATION`: HTTP timeout per API request, default `10s`; must be positive.
 - `ttl SECONDS`: unsigned DNS TTL, default `60`; zero disables client caching.
@@ -128,11 +130,17 @@ app.example.com.     60 IN CNAME server.example.com.
 server.example.com.  60 IN A     198.51.100.10
 ```
 
-Alias targets inside the configured zones are read from the same snapshot. Targets absent from the snapshot or outside the configured zones are resolved through the next plugin (for example, `coredns-tailscale`, `hosts`, or `forward`) during the DNS query, preserving upstream TTLs and negative responses. Responses that use the next plugin are not marked authoritative. Without a next plugin, unresolved targets return only the CNAME chain. Explicit CNAME queries return only the alias. Local loops or chains exceeding 16 names return SERVFAIL.
+Alias targets inside the configured zones are read from the same snapshot. Targets absent from the snapshot or outside the configured zones are resolved through the next plugin (for example, `coredns-tailscale`, `hosts`, or `forward`) during the DNS query, preserving upstream TTLs and negative responses. Responses that use the next plugin are not marked authoritative. Without a next plugin, unresolved targets return only the CNAME chain. Explicit CNAME queries return only the alias.
+
+Local loops or chains exceeding 16 names return SERVFAIL.
 
 Names are case insensitive. Both bare API domain names and HTTP(S) domain URLs (with ports or paths) are accepted. Names must use ASCII DNS hostname syntax; use punycode for internationalized names. Targets must be plain IPs or hostnames, without schemes, ports, or paths.
 
-Dashboard publishing and any persisted discovery state are initialized during configuration. Application discovery refreshes in the background on startup and then periodically. Queries read an in-memory snapshot and never wait for HTTP. A failed request or invalid response retains that server's last successful records and logs a warning; other servers can still update. A successful empty array removes that server's records. Before the first successful fetch, that server contributes no records. Records remain available throughout an outage. Refresh requests run sequentially, so a discovery cycle can take up to the configured timeout per API request, including the server list request when auto discovery is enabled. Initial discovery does not block DNS startup. If the server list request fails or returns invalid data, the plugin retains the previous list and continues refreshing those servers. A successful list removes records for departed auto-discovered servers; explicit servers remain configured.
+Dashboard publishing and any persisted discovery state are initialized during configuration. Application discovery refreshes in the background on startup and then periodically. Queries read an in-memory snapshot and never wait for HTTP. A failed request or invalid response retains that server's last successful records and logs a warning; other servers can still update. A successful empty array removes that server's records. Before the first successful fetch, that server contributes no records.
+
+Records remain available throughout an outage. Refresh requests run sequentially, so a discovery cycle can take up to the configured timeout per API request, including the server list request when auto discovery is enabled. Initial discovery does not block DNS startup. If the server list request fails or returns invalid data, the plugin retains the previous list and continues refreshing those servers.
+
+A successful list removes records for departed auto-discovered servers; explicit servers remain configured.
 
 Within one server, multiple addresses for the same name form an A/AAAA record set and duplicates are removed. Conflicting CNAME targets, CNAME/address combinations, and self aliases reject that server's refresh. If different servers contain the same name, the first explicit server with records for it takes precedence, followed by auto-discovered servers sorted by UUID. An explicit dashboard publish record takes precedence over all servers.
 
@@ -142,7 +150,9 @@ Only names inside the CoreDNS server block's zones are answered. Unknown names a
 
 ## Persistence across restarts
 
-Add `persist /data/coolify.json` inside the `coolify` block to restore the last saved application records and auto-discovered server list immediately on startup. Coolify refreshes still run in the background. Records are stored per server, preserving explicit server precedence and allowing a failed server request to retain its records while other servers update. A failed server-list request uses the restored list to continue refreshing domains. Successful empty responses and server removals are persisted too.
+Add `persist /data/coolify.json` inside the `coolify` block to restore the last saved application records and auto-discovered server list immediately on startup. Coolify refreshes still run in the background. Records are stored per server, preserving explicit server precedence and allowing a failed server request to retain its records while other servers update. A failed server-list request uses the restored list to continue refreshing domains.
+
+Successful empty responses and server removals are persisted too.
 
 The cache has no age limit, matching the in-memory behavior during API outages: old records remain available until a successful refresh replaces or removes them. DNS `ttl` controls client caching, not the lifetime of this file. Dashboard `publish` records always come from the current configuration.
 
@@ -182,7 +192,7 @@ Unchanged refreshes, removals, and failed requests generate no discovery message
 
 Set `COOLIFY_DEBUG=true` (or `1`) in the CoreDNS process environment and restart CoreDNS to include the underlying error in request failure warnings:
 
-```sh
+```bash
 export COOLIFY_DEBUG=true
 ./coredns -conf Corefile
 ```
@@ -197,11 +207,13 @@ For example, a DNS failure becomes:
 
 Debug mode includes the original HTTP transport error (including the request URL) or response body read error. It does not dump authorization headers or response bodies.
 
-`server discovery: API request failed` means the server-list request failed before a usable HTTP response. Check the detailed error for DNS lookup failures, refused or unreachable connections, TLS certificate verification failures, and timeouts. With `connect_host`, verify that the destination is reachable from the CoreDNS container on the API URL's port, and that its proxy presents a certificate valid for the URL hostname. Authentication errors produce an HTTP status warning such as `API returned HTTP 401` instead.
+`server discovery: API request failed` means the server-list request failed before a usable HTTP response. Check the detailed error for DNS lookup failures, refused or unreachable connections, TLS certificate verification failures, and timeouts. With `connect_host`, verify that the destination is reachable from the CoreDNS container on the API URL's port, and that its proxy presents a certificate valid for the URL hostname.
+
+Authentication errors produce an HTTP status warning such as `API returned HTTP 401` instead.
 
 ## Development
 
-```sh
+```bash
 go test -race ./...
 go vet ./...
 ```
